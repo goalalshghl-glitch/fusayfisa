@@ -283,12 +283,12 @@ async function loadThumb(img) {
 /* ---------- النوافذ (زر الرجوع في الجوال يغلقها) ---------- */
 const modals = [];
 const waiting = [];
-function openModal(node, { cls = '', onClose } = {}) {
+function openModal(node, { cls = '', onClose, closeAnim } = {}) {
   const wrap = el(`<div class="modal ${cls}" role="dialog" aria-modal="true"><div class="backdrop"></div></div>`);
   wrap.append(node);
   $('#modalRoot').append(wrap);
   document.body.classList.add('modal-open');
-  modals.push({ wrap, onClose });
+  modals.push({ wrap, onClose, closeAnim });
   history.pushState({ modal: modals.length }, '');
   $('.backdrop', wrap).onclick = () => closeModal();
   $$('[data-close]', node).forEach((b) => { b.onclick = () => closeModal(); });
@@ -309,8 +309,11 @@ function applyUpdate() {
 window.addEventListener('popstate', () => {
   const m = modals.pop();
   if (!m) return;
+  // حركة الإغلاق (مثل Pinterest ترجع الصورة لمكانها) إن وُجدت، وإلا التلاشي المعتاد
+  let ms = 0;
+  try { ms = m.closeAnim?.() || 0; } catch { ms = 0; }
   m.wrap.classList.remove('show');
-  setTimeout(() => m.wrap.remove(), 220);
+  setTimeout(() => m.wrap.remove(), Math.max(ms, 220));
   if (!modals.length) document.body.classList.remove('modal-open');
   m.onClose?.();
   if (!modals.length && updatePending) { applyUpdate(); return; }
@@ -783,7 +786,7 @@ async function restoreBackup({ file, entries }, node) {
 }
 
 /* ---------- عرض مرجع ---------- */
-async function openItem(id, list) {
+async function openItem(id, list, src) {
   const item = S.items.get(id);
   if (!item) return;
   let changed = false;
@@ -792,8 +795,13 @@ async function openItem(id, list) {
   const blob = stored?.blob || null;
   if (blob) fileURL = URL.createObjectURL(item.kind === 'image' || SAFE_OPEN.test(blob.type) ? blob : new Blob([blob], { type: 'application/octet-stream' }));
 
+  // الانتقال السلس مثل Pinterest: الصورة تكبر من مكانها في الشبكة. نبدأ بالمصغّرة المحمّلة ثم نبدّلها بالأصلية
+  const srcImg = src && $('img', src);
+  const thumbURL = srcImg?.classList.contains('loaded') && srcImg.currentSrc ? srcImg.currentSrc : null;
+  const canFlip = item.kind === 'image' && !!fileURL && !!src?.isConnected && 'animate' in Element.prototype
+    && !matchMedia('(prefers-reduced-motion: reduce)').matches && src.getBoundingClientRect().width > 0;
   let media;
-  if (item.kind === 'image' && fileURL) media = `<img src="${fileURL}" alt="${esc(item.name)}">`;
+  if (item.kind === 'image' && fileURL) media = `<img src="${canFlip && thumbURL ? thumbURL : fileURL}" alt="${esc(item.name)}" style="aspect-ratio:${safeNum(item.width)} / ${safeNum(item.height)}">`;
   else if (item.kind === 'text') media = `<div class="v-text">${esc(item.text?.body || '')}</div>`;
   else media = `<div class="v-file">${icon('file')}<b>${esc(item.fileName || item.name)}</b>${fileURL ? `<a class="btn" href="${fileURL}" target="_blank" rel="noopener" download="${esc(item.fileName || item.name)}">${icon('external')} فتح الملف</a>` : '<span>الملف غير متوفر</span>'}</div>`;
 
@@ -907,7 +915,8 @@ async function openItem(id, list) {
     else { simBox.append(el(`<p class="muted">${AI.failed ? 'لم تُحلل هذه الصورة بعد (يحتاج اتصالاً بالإنترنت لأول مرة).' : 'جاري تحليل الصورة لإيجاد المشابه لها…'}</p>`)); return; }
     if (scope) simBox.querySelector('h3').textContent = `مزيد من «${scope.label}»`;
     if (!sim.length) { simBox.append(el(`<p class="muted">${scope ? 'لا توجد صور أخرى في هذا النوع بعد.' : 'لا توجد صور أخرى بعد.'}</p>`)); return; }
-    const go = (sid) => { closeModal().then(() => openItem(sid)); };
+    // مثل Pinterest: الصورة الجديدة تفتح فوق الحالية، والرجوع يعيدك للصورة السابقة
+    const go = (sid, from) => openItem(sid, null, from);
     simBox.append(gridEl(sim, go));
   };
   paintSimilar();
@@ -962,7 +971,55 @@ async function openItem(id, list) {
     }
   };
 
-  openModal(node, { cls: 'view', onClose: () => { if (fileURL) setTimeout(() => URL.revokeObjectURL(fileURL), 1000); if (changed) render(); } });
+  const vImg = canFlip ? $('.v-media img', node) : null;
+  if (vImg && thumbURL) {
+    const full = new Image();
+    full.src = fileURL;
+    (full.decode ? full.decode() : Promise.resolve()).catch(() => {}).then(() => { if (vImg.isConnected) vImg.src = fileURL; });
+  }
+  const EASE = 'cubic-bezier(.2, .8, .2, 1)';
+  const fades = () => $$('.pv-btn, .v-similar', node);
+  // الفرق بين مكان المصغّرة ومكان الصورة الكبيرة (تقنية FLIP)
+  const delta = () => {
+    const a = src.getBoundingClientRect(), b = vImg.getBoundingClientRect();
+    if (!a.width || !b.width) return null;
+    return `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
+  };
+  const inView = (r) => r.width > 0 && r.bottom > 0 && r.top < innerHeight;
+  let closing = false;
+  const closeAnim = () => {
+    if (!vImg) return 0;
+    const back = src.isConnected && inView(src.getBoundingClientRect()) && inView(vImg.getBoundingClientRect()) ? delta() : null;
+    if (!back) { node.classList.remove('flip'); src.style.visibility = ''; return 0; }
+    closing = true;
+    const D = 320;
+    vImg.getAnimations?.().forEach((x) => x.cancel());
+    vImg.animate([{ transform: 'none' }, { transform: back }], { duration: D, easing: EASE, fill: 'forwards' });
+    node.animate([{ backgroundColor: getComputedStyle(node).backgroundColor }, { backgroundColor: 'rgba(0, 0, 0, 0)' }], { duration: D, easing: 'ease-in', fill: 'forwards' });
+    fades().forEach((f) => f.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, fill: 'forwards' }));
+    setTimeout(() => { src.style.visibility = ''; }, D);
+    return D;
+  };
+
+  if (vImg) node.classList.add('flip');
+  openModal(node, {
+    cls: vImg ? 'view flip' : 'view',
+    closeAnim,
+    onClose: () => {
+      if (fileURL) setTimeout(() => URL.revokeObjectURL(fileURL), 1000);
+      if (changed) setTimeout(render, closing ? 330 : 0);
+    },
+  });
+
+  if (vImg) {
+    const go = delta();
+    if (!go) { node.classList.remove('flip'); return; }
+    vImg.style.transformOrigin = '0 0';
+    src.style.visibility = 'hidden';
+    vImg.animate([{ transform: go }, { transform: 'none' }], { duration: 380, easing: EASE });
+    node.animate([{ backgroundColor: 'rgba(0, 0, 0, 0)' }, { backgroundColor: getComputedStyle(node).backgroundColor }], { duration: 300, easing: 'ease-out' });
+    fades().forEach((f) => f.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 180, easing: 'ease-out', fill: 'backwards' }));
+  }
 }
 
 /* ---------- الذكاء المحلي: التحليل في الخلفية، الصور المشابهة، البحث بالمعنى ---------- */
@@ -1152,7 +1209,12 @@ function gridEl(list, onOpen) {
     const obs = new IntersectionObserver((e) => { if (e[0].isIntersecting) { more(); if (shown >= list.length) { obs.disconnect(); s.remove(); } } }, { rootMargin: '800px 0px' });
     requestAnimationFrame(() => { grid.after(s); obs.observe(s); });
   }
-  grid.onclick = (e) => { const c = e.target.closest('.card'); if (c) (onOpen ? onOpen(c.dataset.id) : openItem(c.dataset.id, list)); };
+  grid.onclick = (e) => {
+    const c = e.target.closest('.card');
+    if (!c) return;
+    const from = $('.ph', c) || null; // مكان الصورة في الشبكة: منه تبدأ حركة الفتح
+    onOpen ? onOpen(c.dataset.id, from) : openItem(c.dataset.id, list, from);
+  };
   return grid;
 }
 function footerEl() {

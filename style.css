@@ -313,3 +313,8 @@ select.input { appearance: none; -webkit-appearance: none; }
 .pk.on .tick { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .pk-foot { position: sticky; bottom: 0; background: var(--surface); padding: 12px 0 calc(16px + var(--safe-b)); margin-top: 10px; }
 @media (max-width: 520px) { .pk-grid { grid-template-columns: repeat(3, 1fr); } }
+
+/* الانتقال السلس مثل Pinterest: العارض ظاهر فوراً والخلفية والصورة تتحرك بالـ JavaScript */
+.modal.view.flip .backdrop { display: none; }
+.modal .viewer.flip { opacity: 1; transition: none; }
+.viewer.flip .v-media img { will-change: transform; }
