@@ -351,6 +351,19 @@ function confirmBox(message, okText) {
     openModal(node, { onClose: () => resolve(ok) });
   });
 }
+function pickBox(title, options, note = '') {
+  return new Promise((resolve) => {
+    let val = null;
+    const node = el(`<div class="sheet"><div class="sheet-head"><h2>${esc(title)}</h2><button class="x" type="button" data-close aria-label="إغلاق">${icon('x')}</button></div>
+      ${note ? `<p class="muted">${esc(note)}</p>` : ''}<div class="groups pick-list"></div></div>`);
+    options.forEach(({ v, label }) => {
+      const b = el(`<button type="button" class="chip">${esc(label)}</button>`);
+      b.onclick = () => { val = v; closeModal(); };
+      $('.pick-list', node).append(b);
+    });
+    openModal(node, { onClose: () => resolve(val) });
+  });
+}
 function askName(title, placeholder) {
   return new Promise((resolve) => {
     let val = null;
@@ -1331,7 +1344,7 @@ function renderPrivate() {
   if (S.pgroup !== ALL && !PG()[S.pgroup]) S.pgroup = 'anime';
   const g = PG()[S.pgroup];
   const head = el(`<div class="p-head"><div class="seg2 tabs">${[...Object.entries(PG()), [ALL, { label: 'الكل' }]].map(([k, v]) => `<button type="button" data-g="${esc(k)}" class="${k === S.pgroup ? 'on' : ''}">${esc(v.label)}</button>`).join('')}<button type="button" data-newg aria-label="إضافة قسم">${icon('plus')}</button></div>
-    <div class="p-tools">${g?.custom ? '<button type="button" class="link muted" data-rename>تعديل الاسم</button><button type="button" class="link muted" data-delg>حذف القسم</button>' : ''}${S.pgroup !== ALL && S.ptype && S.ptype !== UNSORTED && typesOf(S.pgroup).includes(S.ptype) ? '<button type="button" class="link muted" data-renamet>تعديل اسم النوع</button><button type="button" class="link muted" data-delt>حذف النوع</button>' : ''}<button type="button" class="link muted" data-pass>تغيير كلمة المرور</button><button type="button" class="chip" data-exit>خروج</button></div></div>`);
+    <div class="p-tools">${g?.custom ? '<button type="button" class="link muted" data-rename>تعديل الاسم</button><button type="button" class="link muted" data-mergeg>دمج القسم</button><button type="button" class="link muted" data-delg>حذف القسم</button>' : ''}${S.pgroup !== ALL && S.ptype && S.ptype !== UNSORTED && typesOf(S.pgroup).includes(S.ptype) ? '<button type="button" class="link muted" data-renamet>تعديل اسم النوع</button>' + (typesOf(S.pgroup).length > 1 ? '<button type="button" class="link muted" data-merget>دمج النوع</button>' : '') + '<button type="button" class="link muted" data-delt>حذف النوع</button>' : ''}<button type="button" class="link muted" data-pass>تغيير كلمة المرور</button><button type="button" class="chip" data-exit>خروج</button></div></div>`);
   $$('[data-g]', head).forEach((b) => { b.onclick = () => { S.pgroup = b.dataset.g; S.ptype = null; render(); }; });
   $('[data-newg]', head).onclick = async () => {
     const name = await askName('قسم جديد', 'مثال: رسومات، خلفيات، أفكار');
@@ -1348,6 +1361,33 @@ function renderPrivate() {
       if (Object.values(PG()).some((v) => normalize(v.label) === normalize(name))) return toast('يوجد قسم بهذا الاسم', 'err');
       await setSetting('customGroups', S.settings.customGroups.map((c) => (c.id === S.pgroup ? { ...c, name } : c)));
       render();
+    };
+    $('[data-mergeg]', head).onclick = async () => {
+      const id = S.pgroup;
+      const targets = Object.entries(PG()).filter(([k]) => k !== id).map(([k, v]) => ({ v: k, label: v.label }));
+      const to = await pickBox(`دمج قسم «${g.label}» مع…`, targets, 'صوره وأنواعه كلها تنتقل للقسم اللي تختاره، وبعدها يُحذف هذا القسم.');
+      if (!to) return;
+      const toLabel = PG()[to].label;
+      const inside = [...S.items.values()].filter((i) => isPrivate(i) && groupOf(i) === id);
+      if (!(await confirmBox(`دمج «${g.label}» في «${toLabel}»؟${inside.length ? ` (${inside.length} صورة تنتقل)` : ''}`, 'دمج'))) return;
+      const oldTags = new Map(inside.map((i) => [i.id, tagsOf(i)])); // قبل تغيير الأنواع
+      // الأنواع: نضيف أنواع هذا القسم للقسم الهدف (بدون تكرار)
+      const ct = { ...(S.settings.customTypes || {}) };
+      const dest = [...(ct[to] || [])];
+      const map = {};
+      for (const t of typesOf(id)) {
+        const same = typesOf(to).find((x) => normalize(x) === normalize(t)) || dest.find((x) => normalize(x) === normalize(t));
+        if (same) map[t] = same; else { dest.push(t); map[t] = t; }
+      }
+      ct[to] = dest; delete ct[id];
+      await setSetting('customTypes', ct);
+      for (const i of inside) {
+        const tags = oldTags.get(i.id).map((t) => map[t] || t);
+        await updateItem(i.id, { pgroup: to, pgroupManual: to, mtags: [...new Set(tags)], ptype: i.ptype ? (map[i.ptype] || i.ptype) : null });
+      }
+      await setSetting('customGroups', S.settings.customGroups.filter((c) => c.id !== id));
+      S.pgroup = to; S.ptype = null; render();
+      toast(`تم دمج «${g.label}» في «${toLabel}»`, 'ok');
     };
     $('[data-delg]', head).onclick = async () => {
       const id = S.pgroup;
@@ -1375,6 +1415,24 @@ function renderPrivate() {
       if (Object.keys(patch).length) await updateItem(i.id, patch);
     }
     S.ptype = name; render();
+  };
+  if ($('[data-merget]', head)) $('[data-merget]', head).onclick = async () => {
+    const from = S.ptype;
+    const to = await pickBox(`دمج نوع «${from}» مع…`, typesOf(S.pgroup).filter((t) => t !== from).map((t) => ({ v: t, label: t })), 'صوره كلها تنتقل للنوع اللي تختاره، وبعدها يُحذف هذا النوع.');
+    if (!to) return;
+    if (!(await confirmBox(`دمج «${from}» في «${to}»؟`, 'دمج'))) return;
+    for (const i of typeItems()) {
+      const autoHas = i.auto?.group === groupOf(i) && (i.auto.tags || []).includes(from);
+      const patch = {};
+      if (Array.isArray(i.mtags) ? i.mtags.includes(from) : autoHas) patch.mtags = [...new Set(tagsOf(i).map((t) => (t === from ? to : t)))];
+      if (i.ptype === from) patch.ptype = to;
+      if (Object.keys(patch).length) await updateItem(i.id, patch);
+    }
+    const ct = { ...(S.settings.customTypes || {}) };
+    ct[S.pgroup] = (ct[S.pgroup] || []).filter((x) => x !== from);
+    await setSetting('customTypes', ct);
+    S.ptype = to; render();
+    toast(`تم دمج «${from}» في «${to}»`, 'ok');
   };
   if ($('[data-delt]', head)) $('[data-delt]', head).onclick = async () => {
     const t = S.ptype;
