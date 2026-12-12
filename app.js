@@ -163,9 +163,26 @@ async function loadAll() {
   S.groups = new Map(groups.map((g) => [g.id, g]));
 }
 const newest = (a, b) => b.createdAt - a.createdAt;
-/** ترتيب عشوائي للقسم الخاص مثل Pinterest: يتغير مع كل دخول بكلمة المرور ويثبت أثناء التصفح */
-const shufKey = (i) => { if (!S.shuf) S.shuf = new Map(); if (!S.shuf.has(i.id)) S.shuf.set(i.id, Math.random()); return S.shuf.get(i.id); };
-const shuffled = (a, b) => shufKey(a) - shufKey(b);
+/* ---------- جلسة التطبيق (sessionStorage): تبقى مع إعادة التحميل وتُمسح عند إغلاق التطبيق ---------- */
+const SS = {
+  get(k) { try { return JSON.parse(sessionStorage.getItem('fz-' + k)); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem('fz-' + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { sessionStorage.removeItem('fz-' + k); } catch {} },
+};
+const newSeed = () => Math.floor(Math.random() * 2 ** 31);
+// بداية الجلسة: الصور المضافة بعدها تظهر أولاً حتى لا تضيع في الترتيب العشوائي
+const SESSION_START = SS.get('start') ?? (SS.set('start', Date.now()), Date.now());
+/** ترتيب عشوائي مثل Pinterest: يتغير كل ما تقفل التطبيق وتفتحه (وكل دخول بكلمة المرور للقسم الخاص)،
+    ويثبت أثناء التصفح وحتى لو أعاد الموقع تحميل نفسه */
+const seedOf = (k) => { let v = SS.get(k); if (v == null) { v = newSeed(); SS.set(k, v); } return v; };
+const hashKey = (seed, id) => { let h = seed ^ 0x9e3779b9; for (let k = 0; k < id.length; k++) { h = Math.imul(h ^ id.charCodeAt(k), 0x5bd1e995); h ^= h >>> 15; } return (h >>> 0) / 4294967296; };
+const shuffleBy = (seedName) => (a, b) => {
+  const na = a.createdAt > SESSION_START, nb = b.createdAt > SESSION_START;
+  if (na || nb) return (nb - na) || (b.createdAt - a.createdAt);
+  const s = seedOf(seedName); return hashKey(s, a.id) - hashKey(s, b.id);
+};
+const shuffled = shuffleBy('pseed');
+const shuffledHome = shuffleBy('hseed');
 const noteOf = (i) => i.notes || i.description || '';
 const hayCache = new WeakMap();
 let groupNames = new Map();
@@ -1231,6 +1248,18 @@ function emptyEl(title, text, withAdd) {
   return el(`<div class="empty"><h2>${esc(title)}</h2><p>${esc(text)}</p>${withAdd ? `<button class="add" type="button" data-add>${icon('plus')}<span>إضافة مرجع</span></button>` : ''}</div>`);
 }
 
+/* القسم الخاص يبقى مفتوحاً لو أعاد الموقع تحميل نفسه (تحديث، أو الجوال أوقف الصفحة في الخلفية)،
+   ويُقفل عند الخروج أو إغلاق التطبيق أو بعد 30 دقيقة بعيداً عنه */
+const UNLOCK_IDLE = 30 * 60 * 1000;
+function saveUnlock() { if (S.unlocked && S.priv) SS.set('unlock', { t: Date.now(), g: S.pgroup, ty: S.ptype, y: scrollY }); }
+function lockPrivate() { S.priv = false; S.unlocked = false; SS.del('unlock'); }
+function restoreUnlock() {
+  const u = SS.get('unlock');
+  if (!u || Date.now() - u.t > UNLOCK_IDLE) { SS.del('unlock'); return false; }
+  S.unlocked = true; S.priv = true; S.pgroup = u.g || S.pgroup; S.ptype = u.ty ?? null;
+  return u.y || 0;
+}
+
 function render() {
   if (S.priv && S.unlocked) return renderPrivate();
   const fav = location.hash.startsWith('#/fav');
@@ -1278,7 +1307,7 @@ function render() {
         render();
       };
       main.append(gb);
-    } else list.sort(newest);
+    } else list.sort(shuffledHome);
   }
 
   if (S.q) list = applySearch(list);
@@ -1297,6 +1326,7 @@ function renderPrivate() {
   const main = $('#main');
   main.innerHTML = '';
   document.body.classList.add('in-private');
+  saveUnlock();
   $$('.nav a').forEach((a) => a.classList.remove('on'));
   if (S.pgroup !== ALL && !PG()[S.pgroup]) S.pgroup = 'anime';
   const g = PG()[S.pgroup];
@@ -1361,7 +1391,7 @@ function renderPrivate() {
     S.ptype = null; render();
   };
   $('[data-pass]', head).onclick = () => changePassword();
-  $('[data-exit]', head).onclick = () => { S.priv = false; S.unlocked = false; S.ptype = null; render(); scrollTo(0, 0); };
+  $('[data-exit]', head).onclick = () => { lockPrivate(); S.ptype = null; render(); scrollTo(0, 0); };
   main.append(head);
   if (g?.adult) main.append(el('<p class="p-note">صور فوتوغرافية لنساء بالغات (18 سنة فأكثر) فقط، ومنفصلة تماماً عن الأنمي.</p>'));
   if (g?.custom) main.append(el('<p class="p-note">قسم خاص بك: كل ما تضيفه هنا يبقى فيه ولا ينقله التوزيع التلقائي. أضف له أنواعاً من زر «+ نوع».</p>'));
@@ -1413,14 +1443,14 @@ function renderPrivate() {
 }
 
 /** إضافة صور موجودة إلى نوع: اختيار صورة أو أكثر بالضغط عليها.
-    الترتيب: الأشبه بالنوع أولاً (حسب صور النوع الموجودة، ثم اسم النوع إن فهمه التحليل)، وليس عشوائياً */
+    الترتيب: الأحدث أولاً ويثبت (ما يتحرك وأنت تختار)؛ ترتيب «الأشبه» فقط إذا ضغطت زره */
 async function openTypePicker(group, type) {
   const pool = [...S.items.values()].filter((i) => isPrivate(i) && i.kind === 'image' && groupOf(i) === group && !tagsOf(i).includes(type)).sort(newest);
   const members = [...S.items.values()].filter((i) => isPrivate(i) && groupOf(i) === group && tagsOf(i).includes(type));
   const sel = new Set();
   const node = el(`<div class="sheet picker"><div class="sheet-head"><h2>إضافة إلى «${esc(type)}»</h2><button class="x" type="button" data-close aria-label="إغلاق">${icon('x')}</button></div>
     <p class="p-note pk-how">${pool.length ? 'اضغط على الصور لاختيارها، صورة أو أكثر، ثم «إضافة».' : 'كل صور هذا القسم موجودة في هذا النوع، أو لا توجد صور بعد.'}</p>
-    <div class="pk-bar"><button type="button" class="chip" data-like hidden>الأشبه بما اخترت</button><button type="button" class="link muted" data-allsel>تحديد الكل</button></div>
+    <div class="pk-bar"><button type="button" class="chip" data-liketype hidden>الأشبه بـ«${esc(type)}»</button><button type="button" class="chip" data-like hidden>الأشبه بما اخترت</button><button type="button" class="link muted" data-allsel>تحديد الكل</button></div>
     <div class="pk-grid"></div>
     <div class="pk-foot"><button class="btn" type="button" data-ok disabled>إضافة</button></div></div>`);
   const grid = $('.pk-grid', node), ok = $('[data-ok]', node), like = $('[data-like]', node), allBtn = $('[data-allsel]', node), how = $('.pk-how', node);
@@ -1481,17 +1511,21 @@ async function openTypePicker(group, type) {
   draw(); paint();
   openModal(node);
   if (!pool.length) return;
-  // الترتيب الذكي: صور النوع الموجودة أولاً، وإن كان النوع جديداً فاسمه (إن كان مفهوماً للتحليل)
-  try {
-    const m = await aiMod();
-    let te = null;
-    const en = m.toEnglish(normalize(type));
-    if (en) { const e = await m.embedTexts([en, `a photo of ${en}`, `an anime illustration of ${en}`]); te = new Float32Array(e[0].length); e.forEach((x) => x.forEach((v, k) => { te[k] += v; })); }
-    if (members.some((i) => i.emb) || te) {
-      if (rank(members, te)) how.textContent = 'مرتبة: الأشبه بـ«' + type + '» أولاً. اضغط على الصور لاختيارها، صورة أو أكثر.';
-    } else how.textContent = 'النوع جديد: اختر أول الصور، ثم اضغط «الأشبه بما اخترت» لتظهر الصور المشابهة لها أولاً.';
-    paint();
-  } catch (e) { console.warn('picker rank failed', e); }
+  // ترتيب «الأشبه بالنوع» اختياري بزر، حتى لا يتغير ترتيب الصور فجأة وأنت تختار
+  const likeType = $('[data-liketype]', node);
+  if (members.some((i) => i.emb) || AI.mod) likeType.hidden = false;
+  likeType.onclick = async () => {
+    likeType.disabled = true;
+    try {
+      const m = await aiMod();
+      let te = null;
+      const en = m.toEnglish(normalize(type));
+      if (en) { const e = await m.embedTexts([en, `a photo of ${en}`, `an anime illustration of ${en}`]); te = new Float32Array(e[0].length); e.forEach((x) => x.forEach((v, k) => { te[k] += v; })); }
+      if (rank(members, te)) { how.textContent = 'مرتبة: الأشبه بـ«' + type + '» أولاً.'; node.scrollTop = 0; }
+      else toast('النوع جديد: اختر أول الصور ثم اضغط «الأشبه بما اخترت».');
+    } catch (e) { console.warn('picker rank failed', e); toast('تعذّر الترتيب الآن', 'err'); }
+    likeType.disabled = false; paint();
+  };
 }
 
 /* النقطة الخفيفة ← نص التعريف ← كلمة «كيف» ← كلمة المرور (الافتراضية 1231) */
@@ -1528,7 +1562,7 @@ async function openPassword() {
       if (p !== node.elements.p2.value) return fail('الكلمتان غير متطابقتين');
       await setPassword(p);
     }
-    S.unlocked = true; S.priv = true; S.shuf = new Map(); S.ptype = null; S.q = ''; $('#q').value = '';
+    S.unlocked = true; S.priv = true; SS.set('pseed', newSeed()); S.ptype = null; S.q = ''; $('#q').value = '';
     while (modals.length) await closeModal();
     render(); scrollTo(0, 0);
   };
@@ -1568,15 +1602,21 @@ async function init() {
   document.addEventListener('click', (e) => { if (e.target.closest('[data-add]')) openAdd(); });
   $('#q').addEventListener('input', debounce((e) => { S.q = e.target.value; render(); }, 150));
   $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
-  window.addEventListener('hashchange', () => { if (S.priv) { S.priv = false; S.unlocked = false; } render(); });
+  window.addEventListener('hashchange', () => { if (S.priv) lockPrivate(); render(); });
   $('#dot').onclick = openAbout;
   $('#pin').onclick = openPinterest;
-  $$('.nav a').forEach((a) => a.addEventListener('click', () => { if (S.priv && a.getAttribute('href') === location.hash) { S.priv = false; S.unlocked = false; render(); } }));
+  $$('.nav a').forEach((a) => a.addEventListener('click', () => { if (S.priv && a.getAttribute('href') === location.hash) { lockPrivate(); render(); } }));
   window.addEventListener('resize', debounce(() => { if (!modals.length) render(); }, 250));
   // سحب ملفات إلى الصفحة يفتح نافذة الإضافة مباشرة (على الكمبيوتر)
   document.addEventListener('dragover', (e) => { if (!modals.length) e.preventDefault(); });
   document.addEventListener('drop', (e) => { if (modals.length || !e.dataTransfer?.files?.length) return; e.preventDefault(); openAdd(e.dataTransfer.files); });
+  const restoredY = restoreUnlock();
+  const keepAlive = () => { if (S.unlocked && S.priv) { const u = SS.get('unlock'); if (u && Date.now() - u.t > UNLOCK_IDLE) { lockPrivate(); render(); } else saveUnlock(); } };
+  document.addEventListener('visibilitychange', keepAlive);
+  window.addEventListener('pagehide', () => { if (S.unlocked && S.priv) saveUnlock(); });
+  ['pointerdown', 'scroll'].forEach((ev) => addEventListener(ev, debounce(() => { if (S.unlocked && S.priv) saveUnlock(); }, 1000), { passive: true }));
   render();
+  if (restoredY) requestAnimationFrame(() => scrollTo(0, restoredY));
   aiKick();
   // مكتبة السيارات والصور العامة: تُحمّل تلقائياً مرة واحدة على كل جهاز (إلا إذا أوقفها المستخدم)
   if (S.settings.packImported !== PACK_VERSION && !S.settings.packStopped && navigator.onLine) setTimeout(() => importPack(true), 1500);
