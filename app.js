@@ -163,6 +163,9 @@ async function loadAll() {
   S.groups = new Map(groups.map((g) => [g.id, g]));
 }
 const newest = (a, b) => b.createdAt - a.createdAt;
+/** ترتيب عشوائي للقسم الخاص مثل Pinterest: يتغير مع كل دخول بكلمة المرور ويثبت أثناء التصفح */
+const shufKey = (i) => { if (!S.shuf) S.shuf = new Map(); if (!S.shuf.has(i.id)) S.shuf.set(i.id, Math.random()); return S.shuf.get(i.id); };
+const shuffled = (a, b) => shufKey(a) - shufKey(b);
 const noteOf = (i) => i.notes || i.description || '';
 const hayCache = new WeakMap();
 let groupNames = new Map();
@@ -1398,7 +1401,7 @@ function renderPrivate() {
   if (waiting && AI.running) main.append(el(`<p class="p-note">يجري تحليل ${waiting} صورة وتوزيعها على الأنواع تلقائياً…</p>`));
   else if (waiting && AI.failed) main.append(el(`<p class="p-note">لم تُحلل ${waiting} صورة بعد: افتح الموقع وأنت متصل بالإنترنت مرة لتنزيل نموذج التحليل.</p>`));
 
-  let list = all.filter((i) => !S.ptype || (S.ptype === UNSORTED ? isUnsorted(i) : tagsOf(i).includes(S.ptype))).sort(newest);
+  let list = all.filter((i) => !S.ptype || (S.ptype === UNSORTED ? isUnsorted(i) : tagsOf(i).includes(S.ptype))).sort(shuffled);
   if (S.q) list = applySearch(list);
   if (!list.length) {
     if (S.q) main.append(searchPending() ? emptyEl('جاري البحث في محتوى الصور…', '', false) : emptyEl('لا توجد نتائج', 'لا توجد صورة هنا تطابق هذا البحث.', false));
@@ -1525,7 +1528,7 @@ async function openPassword() {
       if (p !== node.elements.p2.value) return fail('الكلمتان غير متطابقتين');
       await setPassword(p);
     }
-    S.unlocked = true; S.priv = true; S.ptype = null; S.q = ''; $('#q').value = '';
+    S.unlocked = true; S.priv = true; S.shuf = new Map(); S.ptype = null; S.q = ''; $('#q').value = '';
     while (modals.length) await closeModal();
     render(); scrollTo(0, 0);
   };
