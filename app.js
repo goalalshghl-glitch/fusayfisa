@@ -1344,7 +1344,7 @@ function renderPrivate() {
   if (S.pgroup !== ALL && !PG()[S.pgroup]) S.pgroup = 'anime';
   const g = PG()[S.pgroup];
   const head = el(`<div class="p-head"><div class="seg2 tabs">${[...Object.entries(PG()), [ALL, { label: 'الكل' }]].map(([k, v]) => `<button type="button" data-g="${esc(k)}" class="${k === S.pgroup ? 'on' : ''}">${esc(v.label)}</button>`).join('')}<button type="button" data-newg aria-label="إضافة قسم">${icon('plus')}</button></div>
-    <div class="p-tools">${g?.custom ? '<button type="button" class="link muted" data-rename>تعديل الاسم</button><button type="button" class="link muted" data-mergeg>دمج القسم</button><button type="button" class="link muted" data-delg>حذف القسم</button>' : ''}${S.pgroup !== ALL && S.ptype && S.ptype !== UNSORTED && typesOf(S.pgroup).includes(S.ptype) ? '<button type="button" class="link muted" data-renamet>تعديل اسم النوع</button>' + (typesOf(S.pgroup).length > 1 ? '<button type="button" class="link muted" data-merget>دمج النوع</button>' : '') + '<button type="button" class="link muted" data-delt>حذف النوع</button>' : ''}<button type="button" class="link muted" data-pass>تغيير كلمة المرور</button><button type="button" class="chip" data-exit>خروج</button></div></div>`);
+    <div class="p-tools">${g?.custom ? '<button type="button" class="link muted" data-rename>تعديل الاسم</button><button type="button" class="link muted" data-mergeg>دمج القسم</button><button type="button" class="link muted" data-delg>حذف القسم</button>' : ''}${S.pgroup !== ALL && S.ptype && S.ptype !== UNSORTED && typesOf(S.pgroup).includes(S.ptype) ? '<button type="button" class="link muted" data-renamet>تعديل اسم النوع</button>' + (typesOf(S.pgroup).length > 1 ? '<button type="button" class="link muted" data-merget>دمج النوع</button>' : '') + '<button type="button" class="link muted" data-splitt>فصل النوع</button><button type="button" class="link muted" data-delt>حذف النوع</button>' : ''}<button type="button" class="link muted" data-pass>تغيير كلمة المرور</button><button type="button" class="chip" data-exit>خروج</button></div></div>`);
   $$('[data-g]', head).forEach((b) => { b.onclick = () => { S.pgroup = b.dataset.g; S.ptype = null; render(); }; });
   $('[data-newg]', head).onclick = async () => {
     const name = await askName('قسم جديد', 'مثال: رسومات، خلفيات، أفكار');
@@ -1434,6 +1434,14 @@ function renderPrivate() {
     S.ptype = to; render();
     toast(`تم دمج «${from}» في «${to}»`, 'ok');
   };
+  if ($('[data-splitt]', head)) $('[data-splitt]', head).onclick = async () => {
+    const from = S.ptype;
+    if (!typeItems().some((i) => tagsOf(i).includes(from))) return toast('ما فيه صور في هذا النوع تفصلها', 'err');
+    const name = await askName(`فصل «${from}»: اسم النوع الثاني`, 'اسم النوع الجديد');
+    if (!name) return;
+    if (typesOf(S.pgroup).some((t) => normalize(t) === normalize(name))) return toast('يوجد نوع بهذا الاسم', 'err');
+    openTypePicker(S.pgroup, from, name);
+  };
   if ($('[data-delt]', head)) $('[data-delt]', head).onclick = async () => {
     const t = S.ptype;
     if (!(await confirmBox(`حذف نوع «${t}»؟ الصور نفسها لن تُحذف.`, 'حذف'))) return;
@@ -1502,20 +1510,23 @@ function renderPrivate() {
 
 /** إضافة صور موجودة إلى نوع: اختيار صورة أو أكثر بالضغط عليها.
     الترتيب: الأحدث أولاً ويثبت (ما يتحرك وأنت تختار)؛ ترتيب «الأشبه» فقط إذا ضغطت زره */
-async function openTypePicker(group, type) {
-  const pool = [...S.items.values()].filter((i) => isPrivate(i) && i.kind === 'image' && groupOf(i) === group && !tagsOf(i).includes(type)).sort(newest);
-  const members = [...S.items.values()].filter((i) => isPrivate(i) && groupOf(i) === group && tagsOf(i).includes(type));
+async function openTypePicker(group, type, splitTo = null) {
+  const inType = (i) => isPrivate(i) && groupOf(i) === group && tagsOf(i).includes(type);
+  const pool = splitTo ? [...S.items.values()].filter(inType).sort(newest)
+    : [...S.items.values()].filter((i) => isPrivate(i) && i.kind === 'image' && groupOf(i) === group && !tagsOf(i).includes(type)).sort(newest);
+  const members = splitTo ? [] : [...S.items.values()].filter(inType);
+  const verb = splitTo ? 'نقل' : 'إضافة';
   const sel = new Set();
-  const node = el(`<div class="sheet picker"><div class="sheet-head"><h2>إضافة إلى «${esc(type)}»</h2><button class="x" type="button" data-close aria-label="إغلاق">${icon('x')}</button></div>
-    <p class="p-note pk-how">${pool.length ? 'اضغط على الصور لاختيارها، صورة أو أكثر، ثم «إضافة».' : 'كل صور هذا القسم موجودة في هذا النوع، أو لا توجد صور بعد.'}</p>
+  const node = el(`<div class="sheet picker"><div class="sheet-head"><h2>${splitTo ? `فصل «${esc(type)}» ← «${esc(splitTo)}»` : `إضافة إلى «${esc(type)}»`}</h2><button class="x" type="button" data-close aria-label="إغلاق">${icon('x')}</button></div>
+    <p class="p-note pk-how">${splitTo ? `اختر الصور اللي تبيها تروح للنوع «${esc(splitTo)}»، والباقي يبقى في «${esc(type)}».` : pool.length ? 'اضغط على الصور لاختيارها، صورة أو أكثر، ثم «إضافة».' : 'كل صور هذا القسم موجودة في هذا النوع، أو لا توجد صور بعد.'}</p>
     <div class="pk-bar"><button type="button" class="chip" data-liketype hidden>الأشبه بـ«${esc(type)}»</button><button type="button" class="chip" data-like hidden>الأشبه بما اخترت</button><button type="button" class="link muted" data-allsel>تحديد الكل</button></div>
     <div class="pk-grid"></div>
-    <div class="pk-foot"><button class="btn" type="button" data-ok disabled>إضافة</button></div></div>`);
+    <div class="pk-foot"><button class="btn" type="button" data-ok disabled>${verb}</button></div></div>`);
   const grid = $('.pk-grid', node), ok = $('[data-ok]', node), like = $('[data-like]', node), allBtn = $('[data-allsel]', node), how = $('.pk-how', node);
   if (!pool.length) { allBtn.hidden = true; ok.hidden = true; }
   const paint = () => {
     ok.disabled = !sel.size;
-    ok.textContent = sel.size ? `إضافة ${sel.size} ${sel.size === 1 ? 'صورة' : sel.size === 2 ? 'صورتين' : sel.size <= 10 ? 'صور' : 'صورة'}` : 'إضافة';
+    ok.textContent = sel.size ? `${verb} ${sel.size} ${sel.size === 1 ? 'صورة' : sel.size === 2 ? 'صورتين' : sel.size <= 10 ? 'صور' : 'صورة'}` : verb;
     like.hidden = !sel.size || !AI.mod;
     allBtn.textContent = sel.size === pool.length && pool.length ? 'إلغاء التحديد' : 'تحديد الكل';
   };
@@ -1556,6 +1567,25 @@ async function openTypePicker(group, type) {
   like.onclick = () => { rank(pool.filter((i) => sel.has(i.id)).concat(members)); node.scrollTop = 0; };
   ok.onclick = async () => {
     ok.disabled = true;
+    if (splitTo) {
+      if (!sel.size) return;
+      const ct = { ...(S.settings.customTypes || {}) };
+      const list = [...(ct[group] || [])];
+      if (!list.some((t) => normalize(t) === normalize(splitTo))) { const at = list.indexOf(type); at < 0 ? list.push(splitTo) : list.splice(at + 1, 0, splitTo); }
+      ct[group] = list;
+      await setSetting('customTypes', ct);
+      for (const id of sel) {
+        const i = S.items.get(id); if (!i) continue;
+        const patch = { mtags: [...new Set(tagsOf(i).map((t) => (t === type ? splitTo : t)))], pgroupManual: groupOf(i) };
+        if (i.ptype === type) patch.ptype = splitTo;
+        await updateItem(id, patch);
+      }
+      const n = sel.size;
+      await closeModal();
+      S.pgroup = group; S.ptype = splitTo; render();
+      toast(`انفصلت ${n} ${n === 1 ? 'صورة' : n === 2 ? 'صورتين' : n <= 10 ? 'صور' : 'صورة'} إلى «${splitTo}»`, 'ok');
+      return;
+    }
     for (const id of sel) {
       const i = S.items.get(id); if (!i) continue;
       const now = tagsOf(i);
@@ -1568,7 +1598,7 @@ async function openTypePicker(group, type) {
   };
   draw(); paint();
   openModal(node);
-  if (!pool.length) return;
+  if (!pool.length || splitTo) return;
   // ترتيب «الأشبه بالنوع» اختياري بزر، حتى لا يتغير ترتيب الصور فجأة وأنت تختار
   const likeType = $('[data-liketype]', node);
   if (members.some((i) => i.emb) || AI.mod) likeType.hidden = false;
